@@ -42,8 +42,10 @@ from pathlib import Path
 
 
 def run_pi(model: str, prompt: str, workdir: Path, tools: list[str] | None,
-           timeout: int) -> dict:
+           timeout: int, thinking: str | None = None) -> dict:
     cmd = ["pi", "-p", "--no-session", "--mode", "json", "--model", model]
+    if thinking:
+        cmd += ["--thinking", thinking]
     if tools:
         cmd += ["--tools", ",".join(tools)]
     cmd.append(prompt)
@@ -111,9 +113,17 @@ def main() -> int:
     ap.add_argument("--out", required=True, help="where to write the raw results JSON")
     ap.add_argument("--repeat", type=int, default=1, help="repetitions of the whole task set")
     ap.add_argument("--timeout", type=int, default=2400, help="seconds per task run")
+    ap.add_argument("--only", help="comma-separated task ids to run (default: all)")
+    ap.add_argument("--thinking", help="thinking level passed through to pi, e.g. off")
     args = ap.parse_args()
 
     tasks = json.loads(Path(args.tasks).read_text())
+    if args.only:
+        keep = {t.strip() for t in args.only.split(",")}
+        tasks = [t for t in tasks if t["id"] in keep]
+        missing = keep - {t["id"] for t in tasks}
+        if missing:
+            ap.error(f"unknown task ids: {sorted(missing)}")
     models = [m for m in (args.model_a, args.model_b) if m]
     results: dict[str, dict[str, list[dict]]] = {m: {t["id"]: [] for t in tasks} for m in models}
 
@@ -126,7 +136,8 @@ def main() -> int:
                     subprocess.run(task["setup"], shell=True, cwd=workdir, check=False)
                 print(f"\n== {model} / {task['id']} (rep {rep + 1})", flush=True)
                 try:
-                    r = run_pi(model, task["prompt"], workdir, task.get("tools"), args.timeout)
+                    r = run_pi(model, task["prompt"], workdir, task.get("tools"), args.timeout,
+                               args.thinking)
                 except subprocess.TimeoutExpired:
                     r = {"wall_s": args.timeout, "turns": 0, "tool_calls": 0, "tool_names": [],
                          "input_tokens": 0, "output_tokens": 0, "final_text": "",
