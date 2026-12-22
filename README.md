@@ -45,6 +45,7 @@ each, so `hf_get.py` fetches in parallel ranges and turns nine hours into minute
 | `bench_pi.py` | runs the same real tasks through the [pi](https://github.com/earendil-works/pi) agent on two models, interleaving them per repetition, and reports turns, prompt tokens, generated tokens, wall clock and the exit status of each task's own check |
 | `decode_decompose.py` | splits a decode rate into tokens accepted per forward pass and seconds per forward pass, reading Ollama's `speculative decode stats` for each run; `--sweep` repeats it over four kinds of content, which is what separates a model property from a property of one prompt |
 | `bench_tasks.json` | the task set `bench_pi.py` uses: two Trello cards to triage, an email thread to summarize and answer, a module to write from a specification, and a bug fix guarded by a hash of the tests |
+| `upload_shards.py` | streams a sharded Hugging Face safetensors checkpoint into an Ollama blob store and writes the `/api/create` request for an MLX NVFP4 tag cloned from an existing tag |
 
 ## How the merge maps the adapter onto the checkpoint
 
@@ -133,6 +134,37 @@ to summarize and answer, and two small coding tasks, one of which is a bug fix w
 tests hash-guarded. The reading tasks run with `bash` and `read` only, so the agent
 cannot change anything, and each coding task carries a `verify` command that is run
 after the agent exits, because a fast answer is only interesting if it works.
+
+## Building an Ollama MLX tag from a Hugging Face checkpoint
+
+Ollama's MLX runner can quantize a BF16 checkpoint to `nvfp4` with
+`POST /api/create`, but it reads the tensors from its own blob store, and
+`ollama pull hf.co/...` accepts only GGUF. If the Hugging Face repo keeps the
+tensor names of an existing Ollama MLX tag (for Qwen4, the official key set,
+which the huihui-ai abliterated releases preserve), `upload_shards.py` gets it
+there: it reads the file list and sha256 from the Hub API, streams every LFS
+shard straight into `POST /api/blobs/sha256:<digest>` (curl piped into curl,
+no local copy), uploads the small config and tokenizer files, and clones
+renderer, parser, template, sampling parameters, capabilities and required
+Ollama version from `--base-tag`. Blobs already on the server are skipped, so
+it resumes after an interruption, and `--create` posts the request and streams
+the progress.
+
+The Qwen4 abliterated tag on the Mac mini (33 BF16 shards, 113.68 GB; 97
+minutes of upload at 14 to 19 MB/s, 14 minutes for the create; the finished
+tag is 34.25 GB):
+
+```bash
+python3 upload_shards.py \
+    --repo huihui-ai/Huihui-Qwen4-35B-A3B-abliterated \
+    --model qwen4-abliterated:35b-a3b-nvfp4 \
+    --base-tag qwen4:35b-a3b-nvfp4 --quantize nvfp4 --create
+```
+
+The create request keeps the base tag's renderer, parser and sampling
+parameters, so only the weights change. Verify the new tag with `/api/show`
+and a smoke test, and remember Ollama prunes the BF16 source blobs only on
+its next restart.
 
 ## What the verification actually guarantees
 
